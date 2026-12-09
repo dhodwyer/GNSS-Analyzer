@@ -1,0 +1,6 @@
+
+# Ignore Markdown files
+*.md
+
+# Ignore LaTeX files
+*.tex
