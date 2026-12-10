@@ -1,16 +1,7 @@
-// ============================================================================
-// fft_demo_top.sv -- Board-level demo / self-test for fft_top  (DE10-Standard)
-//
-// What it does: generates a complex tone  x[n] = A*(cos(2*pi*k*n/32) - j*sin(...))
+//   x[n] = A*(cos(2*pi*k*n/32) - j*sin(...))
 // whose frequency bin k you pick with the switches, runs it through the FFT,
 // reads all 32 bins back, finds the largest one, and shows it on the LEDs.
 // A correct FFT puts a single sharp peak (size 32*A) at bin k and ~0 elsewhere.
-//
-// INPUT SIGNAL: by default (USE_ROM = 0) the signal is the internally generated
-// tone above.  Set USE_ROM = 1 to FFT your own 32 samples instead: they are read
-// from two hex files (samples_re.hex / samples_im.hex, 32 lines each, 11-bit two's
-// complement).  make_samples.py writes these files for any signal you like.
-// In ROM mode PASS/FAIL is not used (there is no expected answer to compare to).
 //
 //   SW[4:0]   tone bin k (0..31), sampled when a run starts   (tone mode only)
 //   SW[9:5]   spectrum viewer: which FFT bin to show on the HEX displays
@@ -26,14 +17,6 @@
 //   LEDR[7]   running
 //   LEDR[8]   FAIL   (tone mode: peak in wrong bin, wrong size, or leakage)
 //   LEDR[9]   PASS   (tone mode: peak at SW[4:0], size ~32000, others < 256)
-//
-// It runs once automatically after power-up / reset (with the switches as set),
-// then again every time KEY[1] is pressed.  Flip the switches, press KEY[1], and
-// LEDR[4:0] should follow SW[4:0].
-//
-// Demo assumes a 32-point FFT (AW = 5) with 11-bit input samples, A = 1000.
-// Set the latency parameters to match your own BFU / twiddle ROM / memory.
-// ============================================================================
 module fft_demo #(
     parameter int AW          = 5,       // must be 5 for this demo
     parameter int DW          = 16,
@@ -52,9 +35,7 @@ module fft_demo #(
 );
     localparam int N = 32;
 
-    // ------------------------------------------------------------------
     // Power-on reset + key synchronizers
-    // ------------------------------------------------------------------
     logic [3:0] por       = 4'd0;
     logic [1:0] rst_sync  = 2'b00;
     logic [1:0] key1_sync = 2'b11;
@@ -71,10 +52,8 @@ module fft_demo #(
     assign clr        = (por != 4'hF) || !rst_sync[1];
     assign key1_press = key1_prev && !key1_sync[1];
 
-    // ------------------------------------------------------------------
     // Test tone: x[n] = A*(cos(th) - j sin(th)),  th = 2*pi*k*n/32,  A = 1000
     // With the paper's e^{+j2pi/N} transform this gives a single peak at bin k.
-    // ------------------------------------------------------------------
     function automatic logic signed [10:0] sin_tab(input logic [4:0] i);
         case (i)
             5'd0 : sin_tab = 11'sd0;
@@ -133,9 +112,7 @@ module fft_demo #(
         absval = ve[DW] ? -ve : ve;
     endfunction
 
-    // ------------------------------------------------------------------
     // Optional user sample ROM (USE_ROM = 1)
-    // ------------------------------------------------------------------
     logic signed [IN_W-1:0] rom_re [0:N-1];
     logic signed [IN_W-1:0] rom_im [0:N-1];
 	 generate
@@ -161,9 +138,7 @@ module fft_demo #(
         endcase
     endfunction
 
-    // ------------------------------------------------------------------
     // FFT core
-    // ------------------------------------------------------------------
     logic                   start, busy, done;
     logic                   load_valid = 1'b0;
     logic [AW-1:0]          load_addr  = '0;
@@ -186,9 +161,7 @@ module fft_demo #(
         .rd_re(rd_re), .rd_im(rd_im)
     );
 
-    // ------------------------------------------------------------------
     // Demo sequencer
-    // ------------------------------------------------------------------
     typedef enum logic [3:0] {
         S_IDLE, S_LOAD, S_GAP, S_START, S_START2,
         S_WAIT, S_SETTLE, S_READ, S_DRAIN, S_SHOW
@@ -299,18 +272,14 @@ module fft_demo #(
         end
     end
 
-    // ------------------------------------------------------------------
     // PASS criteria: peak at the programmed bin, size ~ N*A = 32000,
     //                every other bin small (truncation noise only)
-    // ------------------------------------------------------------------
     logic pass;
     assign pass = (max_bin == k0_l) &&
                   (max_mag >= 18'd28000) && (max_mag <= 18'd33000) &&
                   (off_max < 18'd256);
 
-    // ------------------------------------------------------------------
     // LEDs
-    // ------------------------------------------------------------------
     logic [24:0] hb = '0;
     always_ff @(posedge CLOCK_50) hb <= hb + 25'd1;
 
