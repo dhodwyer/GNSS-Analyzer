@@ -1,1 +1,462 @@
+\documentclass{article}
+\usepackage[margin = 1in]{geometry}
+\usepackage{graphicx} % Required for inserting images
+\usepackage{amsfonts}
+\usepackage{amsmath}
+\usepackage{url}
+\usepackage{mathrsfs}
+\usepackage[utf8]{inputenc}
+\usepackage{mathtools}
+\usepackage{subcaption}
+\usepackage{circuitikz}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, calc, shapes.geometric}
+\usepackage[normalem]{ulem}
+\usepackage{caption}
+\usepackage{float}
+\hbadness=1000000
+\vbadness=1000000
+\setlength{\parindent}{0pt}
+\title{\textit{2Fast 2Fourier} \\
+\vspace{1cm}
+ENGN 1630: 
+FPGA Implementation of FFT}
+\author{Declan O'Dwyer and Jacob DiCrescenzo}
+\date{Fall 2026}
 
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+The Fast Fourier Transform (FFT) is one of the most important algorithms in signal processing, and arguably the entirety of the field of electrical engineering. In this project we implement it on an FPGA in order to take advantage of the parallel compute capabilities offered at the hardware level. We successfully implemented the algorithm in hardware; we also created a VGA display of the transform with sample waveforms and the possibility to input a data stream for analysis. In total, the project utilizes 1814 ALMs, $4\%$ of the logic; 2256 registers; 7 DSP blocks; and 625,152 total memory block bits, $11\%$ of available.
+\end{abstract}
+
+\section{Idea of Project}
+The ubiquity of the FFT inspired our implementation onto the FPGA. Modern signal processing algorithms rely on the FFT almost invariably, making rigorous implementation a necessity. However, due to the recursive nature of the algorithm (see below; a computation of size $n$ requires time $O(n\text{log}(n))$), software implementations often require significant compute time as they are constrained by the serial commands of the processor. Alternatively, a direct hardware implementation - by virtue of its inherent parallel compute capabilities - promises to significantly enhance the wall clock time of the algorithm. This means that our project does not improve runtime in terms of $O(n\log n)$; rather, it improves the elapsed time ("wall clock time") for the program to run. In building the FFT ourselves, we hope to open a window to the plethora of devices and technologies that rely on it to simplify compute.\\
+
+Though the backbone of our algorithm is powerful, the FPGA's integrated hex displays are far from interactive (or informationally efficient). Thus, we implemented a VGA display of the data which included an input time domain signal, an output frequency domain representation, and a histogram of the frequency domain over time. This allows for the user to test customizable,  premade waveforms with a virtually instantaneous display in the frequency domain. Our FFT also supports an arbitrary input data mode so that it can be easily integrated into larger projects.\\
+
+The mathematical and theoretical processes of the Fast Fourier Transform are discussed in length in Appendix A. This is because the calculations are relevant, but distract from the hardware implementation emphasis of the report.
+
+
+\section{Specifications and Architecture}
+\subsection{Plain English Specification}
+The aim of this project was to create a SystemVerilog implementation of the Fast Fourier Transform, with the capability to generate arbitrary time-domain waveforms and calculate their frequency spectra. In this respect, an instruction set consisting purely of Verilog is actually advantageous; keeping the algorithm entirely at the hardware level improves computation speed. With an address width of $9$, the resulting frequency spectrum can attain a resolution of $2^9$ discrete values. We also implement, via the FPGA's VGA output port, a graphical representation of the input time-domain waveform and output frequency-domain spectrum and histogram.
+
+\subsection{Architecture}
+
+\subsubsection{Overview}
+
+Our design adopts a highly modular structure, reflective of how the FFT algorithm is implemented at the physical layer. As displayed and discussed in further detail below, the computational elements of the FFT consist broadly of: the AGU, a twiddle factor ROM array, a butterfly switch unit, a ping-pong RAM array, and two selector multiplexers.
+
+\begin{circuitikz}[
+    x=1cm, y=1cm,
+    thick,
+    >=Stealth,
+    block/.style={
+        draw,
+        thick,
+        minimum width=3.4cm,
+        minimum height=2.2cm,
+        align=center,
+        font=\large\bfseries,
+        text=white
+    },
+    ram/.style={
+        draw,
+        thick,
+        minimum width=2.2cm,
+        minimum height=3.4cm,
+        align=center,
+        font=\large\bfseries,
+        text=white,
+        fill=purple!90!black
+    },
+    wire/.style={thick},
+    port/.style={-{Stealth[length=3mm]}, thick},
+    lbl/.style={font=\small\sffamily}
+]
+
+% ------------------------------------------------
+% BLOCKS
+% ------------------------------------------------
+
+% Address Generation Unit  (CHANGED: taller, now spans y = 6.3 .. 9.0 so Address 2B attaches to it)
+\node[block, fill=blue!80!black, anchor=south west, minimum height=2.7cm] (AGU) at (1.8, 6.3)
+    {Address\\Generation\\Unit};
+
+% Twiddle Factor ROM
+\node[draw, thick, fill=yellow!90!orange, minimum width=3.4cm, minimum height=1.2cm,
+      font=\large\bfseries, align=center, anchor=south west] (ROM) at (1.8, 4.3)
+    {Twiddle Factor\\ROM};
+
+% Butterfly Unit
+\node[block, fill=lightblue!85!black, anchor=south west] (BFU) at (1.8, 1.0)
+    {Butterfly\\Unit};
+
+% RAM Blocks
+\node[ram, anchor=south west] (RAM1) at (9.8, 6.2)
+    {2-port\\RAM 1};
+
+\node[ram, anchor=south west] (RAM2) at (9.8, 1.4)
+    {2-port\\RAM 2};
+
+% ------------------------------------------------
+% AGU INPUTS & ROM CONNECTIONS
+% ------------------------------------------------
+
+% Start & FDT Done
+\draw[port] (0, 8.2) -- (1.8, 8.2) node[midway, above, lbl] {Start};
+\draw[port] (0, 7.5) -- (1.8, 7.5) node[midway, above, lbl] {FFT Done};
+
+% AGU -> ROM -> BFU
+% (CHANGED: arrow now starts at the new AGU bottom edge, y = 6.3)
+\draw[port] (3.5, 6.3) -- (3.5, 5.5)
+    node[midway, right, align=left, lbl] {Twiddle\\Address};
+
+\draw[port] (3.5, 4.3) -- (3.5, 3.2)
+    node[midway, right, align=left, lbl] {Twiddle\\Factors};
+
+% ------------------------------------------------
+% ADDRESS & WRITE ENABLE ROUTING (AGU -> RAMs)
+% ------------------------------------------------
+
+% Address 1A & 1B (Direct to RAM 1)
+\draw[port] (5.2, 8.7) -- (9.8, 8.7) node[pos=0.45, above, lbl] {Address 1A};
+\draw[port] (5.2, 8.2) -- (9.8, 8.2) node[pos=0.45, above, lbl] {Address 1B};
+
+% Mem 1 WR (to RAM 1)
+\draw[port] (5.2, 7.7) -- (7.4, 7.7) -- (7.4, 6.6) -- (9.8, 6.6)
+    node[pos=0.78, above, lbl] {Mem 1 WR};
+
+% Mem 2 WR (to RAM 2)
+\draw[port] (5.2, 7.3) -- (7.1, 7.3) -- (7.1, 4.5) -- (9.8, 4.5)
+    node[pos=0.78, above, lbl] {Mem 2 WR};
+
+% Address 2A & 2B (to RAM 2)
+\draw[port] (5.2, 6.9) -- (6.8, 6.9) -- (6.8, 4.0) -- (9.8, 4.0)
+    node[pos=0.78, above, lbl] {Address 2A};
+
+\draw[port] (5.2, 6.5) -- (6.5, 6.5) -- (6.5, 3.5) -- (9.8, 3.5)
+    node[pos=0.78, above, lbl] {Address 2B};
+
+% ------------------------------------------------
+% BFU DATA TO RAMs
+% ------------------------------------------------
+
+% BFU -> Mem Data A (branches to both RAM 1 and RAM 2)
+\draw[wire] (5.2, 2.4) -- (5.8, 2.4);
+\fill (5.8, 2.4) circle (2.2pt);
+\draw[port] (5.8, 2.4) -- (5.8, 7.6) -- (9.8, 7.6)
+    node[pos=0.75, above, lbl] {Mem Data A};
+\draw[port] (5.8, 2.4) -- (9.8, 2.4)
+    node[pos=0.65, above, lbl] {Mem Data A};
+
+% BFU -> Mem Data B (branches to both RAM 1 and RAM 2)
+\draw[wire] (5.2, 1.8) -- (6.1, 1.8);
+\fill (6.1, 1.8) circle (2.2pt);
+\draw[port] (6.1, 1.8) -- (6.1, 7.1) -- (9.8, 7.1)
+    node[pos=0.78, above, lbl] {Mem Data B};
+\draw[port] (6.1, 1.8) -- (9.8, 1.8)
+    node[pos=0.68, above, lbl] {Mem Data B};
+
+% ------------------------------------------------
+% MULTIPLEXERS
+% ------------------------------------------------
+
+% MUX 1
+\draw[thick, fill=blue!80!black]
+    (13.2, 6.2) -- (13.2, 7.8) -- (14.3, 7.0) -- cycle;
+\node[text=white, font=\small\bfseries, rotate=90] at (13.55, 7.0) {MUX};
+
+% MUX 2
+\draw[thick, fill=blue!80!black]
+    (13.2, 3.2) -- (13.2, 4.8) -- (14.3, 4.0) -- cycle;
+\node[text=white, font=\small\bfseries, rotate=90] at (13.55, 4.0) {MUX};
+
+% ------------------------------------------------
+% RAM OUTPUTS TO MUX INPUTS
+% ------------------------------------------------
+
+% RAM 1 Output A -> MUX 1 (0)
+\draw[port] (12.0, 8.4) -- (12.6, 8.4) -- (12.6, 7.4) -- (13.2, 7.4);
+\node[above, font=\footnotesize\bfseries] at (13.0, 7.4) {0};
+
+% RAM 2 Output A -> MUX 1 (1)
+\draw[port] (12.0, 3.8) -- (12.6, 3.8) -- (12.6, 6.6) -- (13.2, 6.6);
+\node[above, font=\footnotesize\bfseries] at (13.0, 6.6) {1};
+
+% RAM 1 Output B -> MUX 2 (0)
+\draw[port] (12.0, 7.6) -- (12.3, 7.6) -- (12.3, 4.4) -- (13.2, 4.4);
+\node[above, font=\footnotesize\bfseries] at (13.0, 4.4) {0};
+
+% RAM 2 Output B -> MUX 2 (1)
+\draw[port] (12.0, 3.0) -- (12.8, 3.0) -- (12.8, 3.6) -- (13.2, 3.6);
+\node[above, font=\footnotesize\bfseries] at (13.0, 3.6) {1};
+
+% ------------------------------------------------
+% READ MEMORY SELECT (AGU -> MUX 1 & MUX 2)
+% ------------------------------------------------
+
+\draw[wire] (3.5, 9.0) -- (3.5, 9.8) -- (13.75, 9.8)
+    node[midway, above, lbl] {Read Mem Select};
+
+% Tap to MUX 1 top edge
+\fill (13.75, 9.8) circle (2.2pt);
+\draw[port] (13.75, 9.8) -- (13.75, 7.42);
+
+% Route around right side to MUX 2 top edge
+\draw[port] (13.75, 9.8) -- (14.8, 9.8) -- (14.8, 5.2) -- (13.75, 5.2) -- (13.75, 4.42);
+
+% ------------------------------------------------
+% MUX OUTPUTS TO BFU FEEDBACK LOOPS
+% ------------------------------------------------
+
+% MUX 1 -> BFU Data A
+\draw[port] (14.3, 7.0) -- (15.5, 7.0) -- (15.5, 0.1) -- (0.7, 0.1) -- (0.7, 2.4) -- (1.8, 2.4);
+\node[below, lbl] at (8.0, 0.1) {Mem $\rightarrow$ BFU Data A};
+
+% MUX 2 -> BFU Data B
+\draw[port] (14.3, 4.0) -- (15.0, 4.0) -- (15.0, 0.6) -- (1.2, 0.6) -- (1.2, 1.8) -- (1.8, 1.8);
+\node[below, lbl] at (8.0, 0.6) {Mem $\rightarrow$ BFU Data B};
+
+\end{circuitikz}
+\begin{center}
+    Figure 1: FFT block diagram
+\end{center}
+
+\subsubsection{BFU}
+
+Broadly speaking, the BFU accomplishes the computation of additional frequency elements based on prior calculation, and is responsible for much of the FFT's efficiency improvement. The BFU leverages previously identified frequency elements to reduce the computational load of the next cycle by combining frequency "pairs." That is, by performing complex arithmetic on a representative subset of the spectrum, the BFU is able to identify the entire spectrum (to the resolution enabled by the address width) at reduced computational load ($\frac{N}{2} \text{log}_2 N$ operations). To that end, the BFU incorporates complex addition and multiplication functionality, alongside the inclusion of the "rotational" twiddle factor (discussed in detail below). As a part of this implementation, it is necessary to include staggered clock delay cycles to ensure the simultaneous arrival of operands (as illustrated below, a four-cycle delay on element $A$ ensures simultaneous arrival at the complex adder module with the product of $wB$).
+
+%% ============ Fig. 6  Description of the BFU operation ============
+\begin{figure}[htbp]
+    \centering
+    \begin{tikzpicture}[
+        x=1cm, y=1cm, >=Stealth, thick,
+        nd/.style={circle, draw, minimum size=7mm, inner sep=0pt},
+        lbl/.style={font=\small}
+    ]
+    \node[nd] (A)  at (0, 2.0) {};
+    \node[nd] (B)  at (0, 0)   {};
+    \node[nd] (A2) at (6, 2.0) {};
+    \node[nd] (B2) at (6, 0)   {};
+    \node[left=2mm of A]  {$A$};
+    \node[left=2mm of B]  {$B$};
+    \node[right=2mm of A2] {$A' = A + wB$};
+    \node[right=2mm of B2] {$B' = A - wB$};
+
+    \draw[->] (A) -- (A2) node[pos=0.28, above, lbl] {$1$};
+    \draw[->] (A) -- (B2) node[pos=0.17, above, sloped, lbl] {$1$};
+    \draw[->] (B) -- (A2) node[pos=0.17, above, sloped, lbl] {$w$};
+    \draw[->] (B) -- (B2) node[pos=0.28, below, lbl] {$-w$};
+    \end{tikzpicture}
+    \caption*{Figure 2: Schema of BFU operation given inputs $A$ and $B$}
+\end{figure}
+
+\subsubsection{Twiddle ROM}
+
+The Twiddle ROM unit is, in effect, a lookup table of sinusoidal "rotational factors" $w$ that enable the BFU to phase-match input frequency pairs. This unit is computed once when the design is elaborated, and then referenced during operation. Generative AI assisted with schematizing the twiddle ROM factors in SystemVerilog (instead of in an auxiliary file, for instance).
+
+\subsubsection{AGU}
+Given the complexity of the AGU, we relied heavily on generative AI to implement the design. Specifically, we provided Claude Sonnet 5.5 with written specification of the intended architecture, alongside an enumeration of required I/O porting, delay timing, and array sizing. We then incorporated this unit as an "intermediate wrapper" linking sub-elements of the design (see Fig. 1). The AGU can also be thought of in terms of a high level FSM as the address cycling proves to be rather advanced. The FSM can be factored into smaller FSMs of the twiddle mask, rotate left/right, and counter modules.
+
+\subsubsection{RAM}
+For the memory of the algorithm, we wanted to reduce the wall clock time by cycling through two distinct memory block. In one cycle, block 1 would be read and would feed the inputs of the BFU, and the outputs of the BFU would be written to block 2. The next cycle would switch allowing for a rapid read and write ping ponging that would allow the BFU computation to maximized. The RAM module was instantiated with the on chip RAM as opposed to making blocks of RAM ourselves. This allowed us to parameterize the address width to demo, before scaling the resolution. The actual instantiation of the RAM turned out to be a little bit naunced in terms of the syntax. The more difficult aspect of this module was correctly multiplexing and delaying the inputs outputs to the module. The primary concern was multiplexing between a write and read command from the AGU, so the top level module for this section was composed primarily of multiplexers.
+\subsubsection{Peripherals}
+Peripheral functionality (i.e., the VGA display) was enabled via the use of generative AI. However, the general conceptual process involves the creation of a SystemVerilog "wrapper" containing the outputs of the FFT algorithm and a means of updating the display pixels with the contents of the stored spectrum array.
+
+\subsection{Use of Gen AI}
+In this project, we had \textbf{mixed} use of AI. Because of our excitement to implement the FFT algorithm, we tried to do most of the coding ourselves, and relying on AI for parts of the process that were beyond our depth of understanding. In particular, we used AI to learn a few techniques that we then implemented throughout our design, an example being paramterization of inputs so that we could increase input sizes like address width later in the design process. For the FFT, the other main use of it was for writing the AGU as the serial processing and tracking of commands and addresses was introduced in the class but the extent to which it was implemented was out of the scope of the class as AGU serves as a soft CPU. \\
+
+The FFT was our main goal and challenge with this project so we used AI to add peripheral functionality after the fact. We leveraged generative AI to make the computational results of our algorithm more easily legible. We implemented a reduced-bin computation largely without the assistance of artificial intelligence (the FFT itself is a known algorithm); we then asked Claude Sonnet 5.5 to both scale our design and implement a top-level wrapper that pushed real-time results to the FPGA's VGA port. Some advanced elements of the hardware implementation (e.g. instantiating the on-chip RAM module) were also completed with the assistance of artificial intelligence.
+
+\section{Testing}
+
+To confirm the functionality of our FFT implementation, we demonstrate the computation of the frequency spectra of several known time-domain waveforms, displayed below.
+\begin{figure}[H]
+    \centering
+    \begin{subfigure}[b]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{Documents/images/IMG_9069.jpeg}
+        \caption{Sine wave frequency sweep}
+        \label{fig:first}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{Documents/images/IMG_9073.jpeg}
+        \caption{Wave AM frequency sweep}
+        \label{fig:second}
+    \end{subfigure}
+    \caption{Overall caption for both pictures}
+    \label{fig:both}
+\end{figure}
+\begin{figure}[H]
+    \centering
+    \begin{subfigure}[b]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{Documents/images/IMG_9074.jpeg}
+        \caption{Wave two tone steady}
+        \label{fig:first}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{Documents/images/IMG_9075.jpeg}
+        \caption{Wave chirp steady}
+        \label{fig:second}
+    \end{subfigure}
+    \caption{Overall caption for both pictures}
+    \label{fig:both}
+\end{figure}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.5\linewidth]{Documents/images/IMG_9070.jpeg}
+    \caption{Square wave frequency sweep}
+    \label{fig:placeholder}
+\end{figure}
+The display has three displays: a time domain, FFT (logarithm), and a FFT histogram showing intensity over time. We also included the functionality to go back to our legacy display which is more minimal and also allows for a data input directly.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.5\linewidth]{Documents/images/IMG_9076.jpeg}
+    \caption{Legacy Display}
+    \label{fig:placeholder}
+\end{figure}
+Furthermore, the hex display of the FPGA board was utilized to display the numerical value of the bin it measures as well as displaying what window it is currently measuring.
+\begin{figure}[H]
+    \centering
+    \includegraphics[angle=90, width=0.5\linewidth]{Documents/images/IMG_9077.jpeg}
+    \caption{FPGA board}
+    \label{fig:placeholder}
+\end{figure}
+
+\section{Conclusion}
+
+With this project, we have implemented and tested the Fast Fourier Transform at the hardware level on an FPGA, with a maximum achievable frequency resolution of $2^9$ discrete values. We observe significant improvements in wall clock time relative to a comparable software implementation. This all-hardware design provides the foundation for any number of other projects that require signal processing or frequency analysis.
+
+
+
+\newpage
+\section{Appendix}
+\subsection{Appendix A: FFT Calculations}
+Consider the discrete signal $f[n]$ with period $N$. We can represent its frequency spectra with the analsys fourier equation
+\begin{equation}
+    F[m]=\sum_{n=0}^{N-1}f[n]e^{\frac{2\pi i }{N}(nm)}
+\end{equation}
+This calculation 
+Above we follow standard function notation, but in the following we use the notation of $[A]$ to represent matrices and $(A)$ to represent vectors; we also use $(f_n)$ to represent a discrete signal in the time domain as a vector of length $N$ and use $(F_m)$ to represent the signal in the frequency domain as a vector of length $m$ where $0\le m < N$. \\
+
+The FFT splits this series into into two equal, smaller series that it recursively splits until it is able to compute one fully. Once it reaches this base case, it then calculates the split series starting at the smallest element and builds up to the original series. This is $\log_2 N$, and at each level there are $N$ operations; thus, the runtime is $O(Nlog_2 N)$.
+\begin{equation}
+    (F_m)=
+\sum_{n=0}^{N/2-1}(f_{2n})W_N^{2nm}
++
+\sum_{n=0}^{N/2-1}(f_{2n+1})W_N^{(2n+1)m}
+\end{equation}
+We then represent the terms of $f_n, F_m$ as elements of a vector $(f_m), (F_m)$. In this example we will be using $N=8$ for simplicity. As a result, the linearity of the fourier transform allows it to be represented in matrix form
+\begin{equation}
+\begin{bmatrix} F_0\\ F_1\\ F_2\\ F_3\\ F_4\\ F_5\\ F_6\\ F_7 \end{bmatrix}
+=
+\begin{bmatrix}
+1 & 1 & 1 & 1 & 1 & 1 & 1 & 1\\
+1 & w & w^2 & w^3 & w^4 & w^5 & w^6 & w^7\\
+1 & w^2 & w^4 & w^6 & w^8 & w^{10} & w^{12} & w^{14}\\
+1 & w^3 & w^6 & w^9 & w^{12} & w^{15} & w^{18} & w^{21}\\
+1 & w^4 & w^8 & w^{12} & w^{16} & w^{20} & w^{24} & w^{28}\\
+1 & w^5 & w^{10} & w^{15} & w^{20} & w^{25} & w^{30} & w^{35}\\
+1 & w^6 & w^{12} & w^{18} & w^{24} & w^{30} & w^{36} & w^{42}\\
+1 & w^7 & w^{14} & w^{21} & w^{28} & w^{35} & w^{42} & w^{49}
+\end{bmatrix}
+\begin{bmatrix} f_0\\ f_1\\ f_2\\ f_3\\ f_4\\ f_5\\ f_6\\ f_7 \end{bmatrix}
+\end{equation}
+The Cooley-Tookey algorithm that we implement proceeds to reorder the rows to result in
+\begin{equation}
+\begin{bmatrix} F_0\\ F_1\\ F_2\\ F_3\\ F_4\\ F_5\\ F_6\\ F_7 \end{bmatrix}
+=
+\begin{bmatrix}
+1 & 1 & 1 & 1 & 1 & 1 & 1 & 1\\
+1 & w^4 & w^2 & w^6 & w & w^5 & w^3 & w^7\\
+1 & w^8 & w^4 & w^{12} & w^2 & w^{10} & w^6 & w^{14}\\
+1 & w^{12} & w^6 & w^{18} & w^3 & w^{15} & w^9 & w^{21}\\
+1 & w^{16} & w^8 & w^{24} & w^4 & w^{20} & w^{12} & w^{28}\\
+1 & w^{20} & w^{10} & w^{30} & w^5 & w^{25} & w^{15} & w^{35}\\
+1 & w^{24} & w^{12} & w^{36} & w^6 & w^{30} & w^{18} & w^{42}\\
+1 & w^{28} & w^{14} & w^{42} & w^7 & w^{35} & w^{21} & w^{49}
+\end{bmatrix}
+\begin{bmatrix} f_0\\ f_4\\ f_2\\ f_6\\ f_1\\ f_5\\ f_3\\ f_7 \end{bmatrix}
+\end{equation}
+We can then apply the symmetric and antisymmetric properties of the roots of unity to half the computation necessary. Using the properties,
+\begin{align}
+w^{n} &= w^{n+Nk}, \quad N = 8,\ k = 0, 1, 2, \cdots \\
+w^{n} &= -w^{n+N/2} \\
+w^{Nk} &= 1.
+\end{align}
+we result in the following simplified matrix. 
+\begin{equation}
+\begin{bmatrix} F_0\\ F_1\\ F_2\\ F_3\\ F_4\\ F_5\\ F_6\\ F_7 \end{bmatrix}
+=
+\begin{bmatrix}
+1 & 1 & 1 & 1 & 1 & 1 & 1 & 1\\
+1 & -1 & w^2 & -w^2 & w & -w & w^3 & -w^3\\
+1 & 1 & -1 & -1 & w^2 & w^2 & -w^2 & -w^2\\
+1 & -1 & -w^2 & w^2 & w^3 & -w^3 & w & -w\\
+1 & 1 & 1 & 1 & -1 & -1 & -1 & -1\\
+1 & -1 & w^2 & -w^2 & -w & w & -w^3 & w^3\\
+1 & 1 & -1 & -1 & -w^2 & -w^2 & w^2 & w^2\\
+1 & -1 & -w^2 & w^2 & -w^3 & w^3 & -w & w
+\end{bmatrix}
+\begin{bmatrix} f_0\\ f_4\\ f_2\\ f_6\\ f_1\\ f_5\\ f_3\\ f_7 \end{bmatrix}
+\end{equation}
+Furthermore, the matrix can be decomposed into a permutation matrix and the action of each iterative level. In this case $N=8\to 3$ levels,
+\begin{equation}
+    (F_m)=[A_2][A_1][A_0][P](f_m)
+\end{equation}
+When we represent the row numbers in binary, the row reordering turns out to simply be bit reversal, where symmetric addresses are preserved while others are reversed leading to the desired ordering. This is an advatage of hardware as a bit reversal like this is free because it is wiring dependent whereas in software this must be done in the script. The bit reversal can be seen in the table.
+\begin{table}[H]
+\centering
+\begin{tabular}{cccc}
+\hline
+Index & binary & Bit reversed index & binary \\
+\hline
+0 & 000 & 0 & 000 \\
+1 & 001 & 4 & 100 \\
+2 & 010 & 2 & 010 \\
+3 & 011 & 6 & 110 \\
+4 & 100 & 1 & 001 \\
+5 & 101 & 5 & 101 \\
+6 & 110 & 3 & 011 \\
+7 & 111 & 7 & 111 \\
+\hline
+\end{tabular}
+\caption{Bit reversal}
+\end{table}
+For equation (9), in order to implement, we need to be abvle to calculate a matrix for any level. Knowing how to deconstruct the matrix of equation (8) is beyond the work done for this project so we used a GenAI to give us the matrix decomposition. For the transformation matrix decomposition, at any level $l$ (from 0 to 2 in our present case), we can define a
+$2^{l+1}\times 2^{l+1}$ matrix template:
+\begin{equation}
+[A]_l =
+\begin{bmatrix}
+[I] & [S]\\
+[I] & [-S]
+\end{bmatrix}
+\end{equation}
+where $$[S] = \begin{bmatrix}
+    w^0 & & & 0\\
+     & w^{N/2^{l+1}} & & \\
+     & & w^{2\cdot N/2^{l+1}} & \\
+     0& &  & w^{3\cdot N/2^{l+1}}
+\end{bmatrix}$$
+and $[I]$ is a $2^l\times 2^l$ identity matrix block. The key reduction in complexity of these claculations stems directly from the exploitation of block matrix multiplication which allows for indices of the matrix to be grouped into sub matrices that can be treated as indicies of the main matrix. Becuase each $A_l$ is of size $2^l\times 2^l$, it is necessary to tensor product with the identity matrix of $2^{N-l}\times 2^{N-l}$ to get the appropriate size. \\
+
+Implementation to design involves iterating through applying each level of transformation to the input vector. This means that there must be a central unit of the algorithm that stores the state of the process and controls the memory and operations. That is the heart of the difficultly of implementing this program. There also must be a memory unit and actual mathematical unit. Furthermore, the "Twittle ROM" is able to implement these calculations to the BFU as the data is sent through.
+
+
+
+\newpage
+
+
+
+
+
+\end{document}
